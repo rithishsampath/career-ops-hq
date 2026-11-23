@@ -3784,6 +3784,7 @@ export function verifyFacts(targetText, {
   configPath = DEFAULT_CONFIG,
   cwd = process.cwd(),
   evidence = false,
+  strictSource = false,
 } = {}) {
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
@@ -3801,7 +3802,10 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
-  const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
+  const { missing: configMissing, config: loaded } = loadFactConfig(resolveInputPath(configPath, cwd));
+  // strictSource: the sources alone support a claim, so no config allowance clears one.
+  // The phrase lists stay, so forbidden and advisory checks still run.
+  const config = strictSource ? { ...loaded, allow_metrics: [], allow_facts: [], allow_swaps: [] } : loaded;
   const allowed = allowedMetricSet(sourceText, config.allow_metrics);
   const targetClaims = metricClaims(targetText);
   const planned = plannedClaims(targetText, planTexts);
@@ -4160,6 +4164,7 @@ function parseCliArgs(args) {
   let configPath = DEFAULT_CONFIG;
   let json = false;
   let help = false;
+  let strictSource = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--source' || arg === '--config') {
@@ -4171,6 +4176,8 @@ function parseCliArgs(args) {
       help = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--strict-source') {
+      strictSource = true;
     } else if (arg.startsWith('--')) {
       throw new Error(`unknown option: ${arg}`);
     } else if (!targetArg) {
@@ -4179,12 +4186,12 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help };
+  return { targetArg, sourcePaths, configPath, json, strictSource, help };
 }
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--strict-source] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -4195,7 +4202,9 @@ Default sources: cv.md and article-digest.md.
 A cover letter also reads the answers supplied for that letter, which support
 only a number the letter states as a plan. The rendered letter is not a source.
 Default config:  config/cv-facts.json (optional)
---json also lists, under "evidence", the source line behind each claim that passed.`;
+--json also lists, under "evidence", the source line behind each claim that passed.
+--strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
+support a claim; forbidden_phrases and warn_phrases still apply.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -4943,6 +4952,7 @@ export function runCli(args = process.argv.slice(2)) {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
       evidence: parsed.json,
+      strictSource: parsed.strictSource,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
