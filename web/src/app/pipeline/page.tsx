@@ -1,11 +1,15 @@
 import { Suspense } from "react";
-import { pdfReadyReportNumbers, pipelineSummary, readTrackerShape, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { pdfReadyReportNumbers, pipelineSummary, readAwaitingAges, readTrackerShape, requestReportReader, withAppliedDates, withCloseDates, type InboxJob } from "@/lib/career-ops";
+import { parseReport } from "@/lib/format";
+import { applyPostingUrl } from "@/lib/posting-url.mjs";
+import { hideableStatus, openDecisionStatus, rowHiddenReason } from "@/lib/pipeline-freshness.mjs";
 import { reportNumberFromCell } from "@/lib/apply/cv-selection.mjs";
 import { pendingInbox } from "@/lib/inbox-pending.mjs";
 import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
+import { localDay } from "@/lib/home/awaiting.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -36,6 +40,30 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
     const ready = await pdfReadyReportNumbers(new Set(rowReports.map((r) => r.report)));
     for (const r of rowReports) if (ready.has(r.report)) cvRows.push(r.n);
   }
+  // Closed postings leave the tracker tabs by default. Only an open decision
+  // has its report read for a posting URL; a Discarded or Skip row is closed by
+  // its note or URL cell.
+  const hiddenRows: Record<string, string> = {};
+  if (!onInbox) {
+    const readReport = requestReportReader();
+    const candidates = applications.filter((a) => hideableStatus(a.status));
+    const ages = await readAwaitingAges(candidates, localDay(), (app) => {
+      if (!openDecisionStatus(app.status)) return "";
+      // One unreadable report must not take the whole list down: its row only loses the closed check.
+      let content = "";
+      try {
+        content = readReport(app)?.content ?? "";
+      } catch {
+        // The report page shows the read error itself.
+      }
+      const reportUrl = parseReport(content).fields.find((field) => field.label === "URL")?.value ?? "";
+      return applyPostingUrl(reportUrl, app.url, app.applyLink);
+    });
+    for (const app of candidates) {
+      const reason = rowHiddenReason(app, ages[app.n]);
+      if (reason) hiddenRows[app.n] = reason;
+    }
+  }
   return (
     <Suspense>
       <PipelineView
@@ -45,6 +73,7 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
         inboxFitError={fitted?.error ?? null}
         trackerShape={trackerShape}
         cvRows={cvRows}
+        hiddenRows={hiddenRows}
       />
     </Suspense>
   );
