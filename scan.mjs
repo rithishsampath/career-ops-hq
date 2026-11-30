@@ -2091,11 +2091,11 @@ const RECHECKABLE_SCAN_HISTORY_STATUSES = new Set(['added', 'skipped_expired', '
 export function unrecordedOffers(offers, status, scanHistoryText = '') {
   const recorded = new Set();
   for (const line of scanHistoryDataLines(scanHistoryText)) {
-    const [url, , , , , rowStatus] = line.split('\t');
-    if (url && rowStatus === status) recorded.add(seenJobKey(url));
+    const [url, , portal, , , rowStatus] = line.split('\t');
+    if (url && rowStatus === status) recorded.add(historyScope(status, portal) + seenJobKey(url));
   }
   return offers.filter((offer) => {
-    const key = seenJobKey(offer.url);
+    const key = historyScope(status, offer.source) + seenJobKey(offer.url);
     if (recorded.has(key)) return false;
     recorded.add(key);
     return true;
@@ -4341,6 +4341,13 @@ function offersMissingFromPipeline(offers, pipelineText, historyText = '', polic
   return fresh;
 }
 
+// A WebSearch title rejection is its own record: collectWebsearchTitleSkips
+// reads only websearch rows, so a native skipped_title row for the same URL
+// must not stand in for it.
+function historyScope(status, portal) {
+  return status === 'skipped_title' && /^websearch(?:-|$)/.test(portal || '') ? 'websearch|' : '';
+}
+
 function keysInScanHistory(text, status, policy = {}) {
   const keys = new Set();
   // `added` and `skipped_expired` stop blocking once the recheck window
@@ -4352,7 +4359,7 @@ function keysInScanHistory(text, status, policy = {}) {
     if (row.status !== status || !row.url) continue;
     if (recheckable && !shouldDedupScanHistoryRow({ firstSeen: row.first_seen, status }, policy)) continue;
     const key = sameJobWriteKey(row.url);
-    if (key) keys.add(key);
+    if (key) keys.add(historyScope(status, row.portal) + key);
   }
   return keys;
 }
@@ -4362,7 +4369,8 @@ function offersMissingFromHistory(offers, status, historyText, policy = {}) {
   const keys = keysInScanHistory(historyText, status, policy);
   const fresh = [];
   for (const offer of offers) {
-    const key = offerWriteKey(offer);
+    const base = offerWriteKey(offer);
+    const key = base && historyScope(status, offer.source) + base;
     if (!key || keys.has(key)) continue;
     keys.add(key);
     fresh.push(offer);
