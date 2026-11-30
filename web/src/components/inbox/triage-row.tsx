@@ -33,6 +33,7 @@ export function TriageRow({
   age,
   reason,
   scored,
+  scoreState,
   selected,
   shortlisted,
   onToggleSelect,
@@ -46,6 +47,8 @@ export function TriageRow({
   age: number | null;
   reason?: string;
   scored?: RowScore;
+  /** What the batch scorer last did with this posting. Absent: no run has taken it. */
+  scoreState?: { state: string; detail: string; startedAt: string };
   selected: boolean;
   shortlisted: boolean;
   onToggleSelect: () => void;
@@ -99,7 +102,7 @@ export function TriageRow({
           {source && <span className="rounded bg-surface-hover px-1 py-px font-medium text-muted">{ATS_LABEL[source]}</span>}
           {ago && <span>{ago}</span>}
           {reason ? <span className="text-muted">{reason}</span> : null}
-          {!evaluated && <span className="italic text-muted">not scored</span>}
+          {!evaluated && <ScoreStateChip state={scored?.running ? "scoring" : scoreState?.state ?? "unscored"} detail={scoreState?.detail ?? ""} />}
         </p>
       </div>
 
@@ -159,4 +162,27 @@ export function TriageRow({
       )}
     </li>
   );
+}
+
+// Why a found role has no score. Four different situations used to read as
+// the same "not scored": never tried, in progress, stopped, and failed.
+function ScoreStateChip({ state, detail }: { state: string; detail: string }) {
+  if (state === "failed") {
+    return (
+      <span className="basis-full text-red-700 [overflow-wrap:anywhere] dark:text-red-400">
+        <span className="font-semibold">Scoring failed.</span> Save it and score the shortlist to retry.
+        <span className="mt-0.5 line-clamp-3 text-muted" title={detail}>Reason: {detail || "the run ended in an error."}</span>
+      </span>
+    );
+  }
+  if (state === "scoring") return <span className="rounded bg-brand-soft px-1.5 py-px font-medium text-brand-text">Scoring now</span>;
+  if (state === "paused") return <span className="rounded bg-amber-500/15 px-1.5 py-px font-medium text-amber-800 dark:text-amber-400">Scoring paused on a rate limit</span>;
+  if (state === "skipped") {
+    return (
+      <span className="basis-full text-muted [overflow-wrap:anywhere]">
+        <span className="font-semibold">Closed without a score.</span>{detail ? ` Reason: ${detail}` : ""}
+      </span>
+    );
+  }
+  return <span className="rounded border border-dashed border-border px-1.5 py-px text-muted">Not scored yet</span>;
 }

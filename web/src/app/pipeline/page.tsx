@@ -6,6 +6,8 @@ import { PipelineView } from "@/components/pipeline-view";
 import { pipelineTab } from "@/lib/pipeline-navigation.mjs";
 import { scorePosting } from "@/lib/core/inbox-rank.mjs";
 import { applyInboxFit, loadFitTargets } from "@/lib/inbox-fit-profile.mjs";
+import { readPipelineHealth } from "@/lib/pipeline-health-server";
+import { healthLine } from "@/lib/pipeline-health.mjs";
 
 export const dynamic = "force-dynamic"; // always read fresh local files
 
@@ -36,9 +38,12 @@ export default async function PipelinePage({ searchParams }: { searchParams: Pro
     const ready = await pdfReadyReportNumbers(new Set(rowReports.map((r) => r.report)));
     for (const r of rowReports) if (ready.has(r.report)) cvRows.push(r.n);
   }
+  const health = readPipelineHealth(pending.map((job) => job.url));
   return (
     <Suspense>
       <PipelineView
+        health={healthLine(health, Date.now())}
+        scoreStates={onInbox ? health.scoring.byUrl : {}}
         applications={applications}
         inbox={fitted ? fitted.jobs : null}
         inboxCount={pending.length}
