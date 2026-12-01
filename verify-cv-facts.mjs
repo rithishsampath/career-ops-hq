@@ -2946,11 +2946,16 @@ export function bulletDriftClaims(targetText, sourceText, { allowSwaps = [], all
 }
 
 /** Remediation text for a drift finding, shared by assertFacts and the CLI. */
-export function driftClaimAdvice({ added = [], sourceLine = '' }) {
+export function driftClaimAdvice({ added = [], sourceLine = '' }, { strictSource = false } = {}) {
   // The source bullet's own verb, not its first content word: a labelled
   // source ("Billing: Used Kafka ...") would otherwise suggest a swap on a noun.
   const anchorWord = predicateWords(sourceLine)[0]?.word ?? 'source word';
   const swap = `"${anchorWord} -> ${added[0] ?? 'cv word'}"`;
+  // --strict-source ignores allow_swaps, so only a source edit can clear the claim.
+  if (strictSource) {
+    return `the CV opens a clause with ${added.map(word => `"${word}"`).join(', ')}, which its source bullet does not use. ` +
+      'Keep the source\'s verb, or, if the new word is true for this work, add it to the selected source';
+  }
   return `the CV opens a clause with ${added.map(word => `"${word}"`).join(', ')}, which its source bullet does not use. ` +
     'Keep the source\'s verb, or, if the new word is true for this work, add it to cv.md ' +
     `or declare the swap in allow_swaps in config/cv-facts.json (e.g. ${swap})`;
@@ -3344,7 +3349,7 @@ function countShapedSpans(text) {
  * @param {string} targetText
  * @returns {{reason: string, message: string, spans: string[]}|null}
  */
-export function diagnoseCoverage(targetText) {
+export function diagnoseCoverage(targetText, { strictSource = false } = {}) {
   const spans = countShapedSpans(targetText);
   if (spans.length < 2) return null;
   // RAW matches on purpose. This asks "could the extractor read any count here?",
@@ -3364,8 +3369,10 @@ export function diagnoseCoverage(targetText) {
       `${spans.length} count-like claims are present but none matched the metric extractor, whose noun ` +
       'list is not exhaustive: it reads English, German and French counts, but not every count noun in ' +
       'those languages, so no count in this document was checked against your sources. ' +
-      'Percentages, currency and multipliers were still checked. Verify the counts by hand, or add ' +
-      'them to allow_metrics in config/cv-facts.json once confirmed.',
+      'Percentages, currency and multipliers were still checked. ' +
+      (strictSource
+        ? 'Compare the counts with the selected source by hand.'
+        : 'Verify the counts by hand, or add them to allow_metrics in config/cv-facts.json once confirmed.'),
     spans,
   };
 }
@@ -3784,6 +3791,7 @@ export function verifyFacts(targetText, {
   configPath = DEFAULT_CONFIG,
   cwd = process.cwd(),
   evidence = false,
+  strictSource = false,
 } = {}) {
   // Per file, before the join: stripMarkup keeps only the body of a LaTeX
   // document, and run on the joined text it would discard every source read
@@ -3801,7 +3809,10 @@ export function verifyFacts(targetText, {
   // trailing newline would otherwise soft-wrap into the next file's opening
   // line when the drift and authorship checks join soft wraps.
   const sourceText = sourceTexts.join('\n\n');
-  const { missing: configMissing, config } = loadFactConfig(resolveInputPath(configPath, cwd));
+  const { missing: configMissing, config: loaded } = loadFactConfig(resolveInputPath(configPath, cwd));
+  // strictSource: the sources alone support a claim, so no config allowance clears one.
+  // The phrase lists stay, so forbidden and advisory checks still run.
+  const config = strictSource ? { ...loaded, allow_metrics: [], allow_facts: [], allow_swaps: [] } : loaded;
   const allowed = allowedMetricSet(sourceText, config.allow_metrics);
   const targetClaims = metricClaims(targetText);
   const planned = plannedClaims(targetText, planTexts);
@@ -3884,7 +3895,7 @@ export function verifyFacts(targetText, {
   // 'pass' into 'warn' so the caller is told the gate could not read it.
   // One coverage object, so callers that read `coverage.reason` keep working.
   // A count gap keeps its reason and gains the scope sentence.
-  const countGap = diagnoseCoverage(targetText);
+  const countGap = diagnoseCoverage(targetText, { strictSource });
   const priorCoverage = !languageGap ? countGap
     : countGap ? { ...countGap, message: `${countGap.message} ${languageGap}` }
       : { reason: 'scope-not-checked', message: languageGap, spans: [] };
@@ -4113,7 +4124,10 @@ function plannedClaims(targetText, planTexts) {
 }
 
 /** Say which sources the gate read, so nobody looks for evidence it never checked. */
-export function factSourceAdvice({ letterAnswers = false } = {}) {
+export function factSourceAdvice({ letterAnswers = false, strictSource = false } = {}) {
+  if (strictSource) {
+    return 'Remove the unsupported claims or correct the selected source (cv.md). --strict-source accepts no config exceptions.';
+  }
   if (!letterAnswers) {
     return 'cv.md and article-digest.md do not contain these claims. Add career evidence to one of them. A verified exception belongs in config/cv-facts.json.';
   }
@@ -4131,7 +4145,8 @@ export function factSourceAdvice({ letterAnswers = false } = {}) {
  *
  * The value is the exact string `allow_facts` matches, so the user can copy it.
  */
-export function scopeClaimAdvice({ value }) {
+export function scopeClaimAdvice({ value }, { strictSource = false } = {}) {
+  if (strictSource) return 'the source gives this work a weaker verb than the CV. Use the source\'s verb, or correct the selected source if the CV is right';
   return `the source gives this work a weaker verb than the CV. If the CV is right, add "${value}" to allow_facts in config/cv-facts.json`;
 }
 
@@ -4143,12 +4158,12 @@ export function assertFacts(targetText, options = {}) {
     if (result.invented.length) details.push(`metric-like claims absent from sources: ${result.invented.join(', ')}`);
     if (result.unsupportedFacts.length) details.push(`non-metric facts absent from sources: ${result.unsupportedFacts.map((claim) => {
       const { kind, value, sourceLine } = claim;
-      if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim)})`;
-      if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim)})`;
+      if (kind === 'scope') return `${kind}=${value} (source says: ${sourceLine}; ${scopeClaimAdvice(claim, options)})`;
+      if (kind === 'drift') return `${kind}=${value} (source says: ${sourceLine}; ${driftClaimAdvice(claim, options)})`;
       return sourceLine ? `${kind}=${value} (source says: ${sourceLine})` : `${kind}=${value}`;
     }).join(', ')}`);
     if (result.forbidden.length) details.push(`forbidden phrases found: ${result.forbidden.join(', ')}`);
-    throw new Error(`Fact check failed${options.label ? ` for ${options.label}` : ''}: ${details.join('; ')}. ${factSourceAdvice({ letterAnswers: Array.isArray(options.planTexts) })}`);
+    throw new Error(`Fact check failed${options.label ? ` for ${options.label}` : ''}: ${details.join('; ')}. ${factSourceAdvice({ letterAnswers: Array.isArray(options.planTexts), strictSource: options.strictSource })}`);
   }
   return result;
 }
@@ -4160,6 +4175,7 @@ function parseCliArgs(args) {
   let configPath = DEFAULT_CONFIG;
   let json = false;
   let help = false;
+  let strictSource = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--source' || arg === '--config') {
@@ -4171,6 +4187,8 @@ function parseCliArgs(args) {
       help = true;
     } else if (arg === '--json') {
       json = true;
+    } else if (arg === '--strict-source') {
+      strictSource = true;
     } else if (arg.startsWith('--')) {
       throw new Error(`unknown option: ${arg}`);
     } else if (!targetArg) {
@@ -4179,12 +4197,12 @@ function parseCliArgs(args) {
       throw new Error(`unexpected extra positional argument: ${arg}`);
     }
   }
-  return { targetArg, sourcePaths, configPath, json, help };
+  return { targetArg, sourcePaths, configPath, json, strictSource, help };
 }
 
 /** Return the command-line usage text. */
 function usage() {
-  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--json]
+  return `Usage: node verify-cv-facts.mjs <generated-document> [--source path] [--config path] [--strict-source] [--json]
        node verify-cv-facts.mjs --self-test
 
 Checks generated candidate-facing text for unsupported metrics and explicitly asserted
@@ -4195,7 +4213,9 @@ Default sources: cv.md and article-digest.md.
 A cover letter also reads the answers supplied for that letter, which support
 only a number the letter states as a plan. The rendered letter is not a source.
 Default config:  config/cv-facts.json (optional)
---json also lists, under "evidence", the source line behind each claim that passed.`;
+--json also lists, under "evidence", the source line behind each claim that passed.
+--strict-source ignores allow_metrics, allow_facts and allow_swaps, so only the sources
+support a claim; forbidden_phrases and warn_phrases still apply.`;
 }
 
 /** Exercise the metric extraction regressions that the shared gate depends on. */
@@ -4849,14 +4869,14 @@ function runSelfTest() {
 }
 
 /** Print advisory facts (unsourced adoption claims, possible verb drift) for a human to confirm. */
-export function printAdvisoryFacts(facts = [], print = console.warn) {
+export function printAdvisoryFacts(facts = [], print = console.warn, adviceOptions = {}) {
   for (const claim of facts) {
     const { kind, value, line, sourceLine } = claim;
     if (kind === 'drift') {
       print(`  - possible verb drift: ${value}`);
       if (line && line !== value) print(`      CV:     ${line}`);
       if (sourceLine) print(`      source: ${sourceLine}`);
-      const advice = driftClaimAdvice(claim);
+      const advice = driftClaimAdvice(claim, adviceOptions);
       print(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
       continue;
     }
@@ -4877,9 +4897,9 @@ export function printAdvisoryFacts(facts = [], print = console.warn) {
  * @param {{warnings?: string[], advisoryFacts?: object[], coverage?: {message: string, spans: string[]}|null}} result
  * @param {(line: string) => void} [print]
  */
-export function printFactWarnings(result, print = console.warn) {
+export function printFactWarnings(result, print = console.warn, adviceOptions = {}) {
   for (const phrase of result.warnings ?? []) print(`  - advisory phrase: ${phrase}`);
-  printAdvisoryFacts(result.advisoryFacts, print);
+  printAdvisoryFacts(result.advisoryFacts, print, adviceOptions);
   if (result.coverage) {
     print(`  - not checked: ${result.coverage.message}`);
     for (const span of result.coverage.spans.slice(0, 8)) print(`      ${span}`);
@@ -4943,6 +4963,7 @@ export function runCli(args = process.argv.slice(2)) {
       sourcePaths: parsed.sourcePaths.length ? parsed.sourcePaths : DEFAULT_SOURCES,
       configPath: parsed.configPath,
       evidence: parsed.json,
+      strictSource: parsed.strictSource,
     });
     // On stderr, before any verdict line and regardless of it: with no config
     // the phrase lists are empty, so "passed" below means the phrase check never
@@ -4960,7 +4981,7 @@ export function runCli(args = process.argv.slice(2)) {
     }
     if (result.verdict === 'warn') {
       console.error(`CV fact check warning: ${basename(targetPath)}`);
-      printFactWarnings(result, console.error);
+      printFactWarnings(result, console.error, parsed);
       return 0;
     }
     console.error(`CV fact check failed: ${basename(targetPath)}`);
@@ -4976,7 +4997,7 @@ export function runCli(args = process.argv.slice(2)) {
         if (line && line !== value) console.error(`      CV:     ${line}`);
         if (sourceLine) console.error(`      source: ${sourceLine}`);
         if (kind === 'scope' || kind === 'drift') {
-          const advice = kind === 'scope' ? scopeClaimAdvice(claim) : driftClaimAdvice(claim);
+          const advice = kind === 'scope' ? scopeClaimAdvice(claim, parsed) : driftClaimAdvice(claim, parsed);
           console.error(`      ${advice[0].toUpperCase()}${advice.slice(1)}`);
         }
       }
@@ -4985,7 +5006,7 @@ export function runCli(args = process.argv.slice(2)) {
       console.error('\nForbidden phrases found:');
       for (const phrase of result.forbidden) console.error(`  - ${phrase}`);
     }
-    console.error(`\n${factSourceAdvice()}`);
+    console.error(`\n${factSourceAdvice(parsed)}`);
     return 1;
   } catch (err) {
     if (parsed.json) {
